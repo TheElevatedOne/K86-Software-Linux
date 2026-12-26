@@ -25,6 +25,11 @@ void writeChunk(std::array<uint8_t, N>& dst, const Report& r, size_t offset) {
     for (size_t i = 0; i < 56 && offset + i < N; ++i) dst[offset + i] = r[8 + i];
 }
 
+// Single key write: `slot` comes straight from the report, so it is checked here.
+void writeKey(KeyMatrix& dst, const Report& r, uint8_t slot) {
+    if (slot < kSlots) std::copy_n(r.begin() + 8, 4, dst.begin() + slot * 4);
+}
+
 void putU16(Report& r, int at, uint16_t v) {
     r[size_t(at)] = uint8_t(v & 0xFF);
     r[size_t(at) + 1] = uint8_t(v >> 8);
@@ -147,10 +152,10 @@ void SimulatedTransport::sendFeature(const Report& r) {
             case 0x86: std::copy_n(s.options.begin() + 2, 3, reply_.begin() + 2); return;
             case 0x89: copyPage(reply_, s.keymaps[layer(r[1])], size_t(r[2]) * 64); return;
             case 0x09: writeChunk(s.keymaps[layer(r[1])], r, size_t(r[4]) * 56); return;
-            case 0x13: std::copy_n(r.begin() + 8, 4, s.keymaps[layer(r[1])].begin() + r[2] * 4); return;
+            case 0x13: writeKey(s.keymaps[layer(r[1])], r, r[2]); return;
             case 0x90: copyPage(reply_, s.fn[layer(r[1])][0], size_t(r[2]) * 64); return;
             case 0x10: writeChunk(s.fn[layer(r[1])][0], r, size_t(r[4]) * 56); return;
-            case 0x15: std::copy_n(r.begin() + 8, 4, s.fn[layer(r[1])][0].begin() + r[2] * 4); return;
+            case 0x15: writeKey(s.fn[layer(r[1])][0], r, r[2]); return;
             case 0x8C: copyPage(reply_, s.pictures[0], size_t(r[2]) * 64); return;
             case 0x0C: writeChunk(s.pictures[0], r, size_t(r[4]) * 56); return;
             case 0x02: reset(); return;
@@ -170,12 +175,12 @@ void SimulatedTransport::sendFeature(const Report& r) {
         case 0x8A: copyPage(reply_, s.keymaps[layer(r[1])], size_t(r[3]) * 64); return;
         case 0x0A:
             if (r[2] == 255) writeChunk(s.keymaps[layer(r[1])], r, size_t(r[3]) * 56);
-            else std::copy_n(r.begin() + 8, 4, s.keymaps[layer(r[1])].begin() + r[2] * 4);
+            else writeKey(s.keymaps[layer(r[1])], r, r[2]);
             return;
         case 0x90: copyPage(reply_, s.fn[layer(r[2])][os(r[1])], size_t(r[4]) * 64); return;
         case 0x10:
             if (r[3] == 255) writeChunk(s.fn[layer(r[2])][os(r[1])], r, size_t(r[4]) * 56);
-            else std::copy_n(r.begin() + 8, 4, s.fn[layer(r[2])][os(r[1])].begin() + r[3] * 4);
+            else writeKey(s.fn[layer(r[2])][os(r[1])], r, r[3]);
             return;
         case 0x8C: copyPage(reply_, s.pictures[std::min<size_t>(r[1], 4)], size_t(r[3]) * 64); return;
         case 0x0C: writeChunk(s.pictures[std::min<size_t>(r[1], 4)], r, size_t(r[3]) * 56); return;

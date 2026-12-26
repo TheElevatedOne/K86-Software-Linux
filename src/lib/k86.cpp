@@ -474,6 +474,7 @@ int k86_screen_upload(k86_keyboard* kb, const char* image_path, int slot, int de
             ScreenImage si = toScreenImage(px, W, contentRect(px, W, H));
             if (!k.screenBegin(uint8_t(slot - 1), 1, 0, si)) throw Error("the keyboard rejected the image");
             k.screenSendFrame(uint8_t(slot - 1), 1, 0, si, report);
+            k.finishUpload();
             return;
         }
         if (img.frames.size() > 255) throw Error("the GIF has more than 255 frames");
@@ -493,6 +494,7 @@ int k86_screen_upload(k86_keyboard* kb, const char* image_path, int slot, int de
         for (size_t i = 0; i < frames.size(); ++i)
             k.screenSendFrame(uint8_t(i), n, uint8_t(delay), frames[i],
                               [&](double f) { report((double(i) + f) / double(frames.size())); });
+        k.finishUpload();
     });
 }
 

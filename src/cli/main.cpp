@@ -30,6 +30,7 @@ Global options:
   --dry-run[=v1|v2]       do not touch hardware; print the reports that would be sent
                           (v1 = YC3121 / PID 4015, v2 = YC3123 / PID 5002; default v2)
   --yes                   do not ask for confirmation (reset, screen erase)
+  --version               print the version
 
 Commands:
   list                                  list detected keyboards
@@ -45,7 +46,7 @@ Commands:
   options [NAME=VALUE ...]              show / change keyboard option flags
   keys                                  list key slots of the keyboard
   actions                               list the key action syntax
-  keymap show [--layer N] [--fn] [--os win|mac]
+  keymap show [--layer N] [--fn] [--os win|mac]    --layer defaults to the active profile
   keymap set KEY ACTION [--layer N] [--fn] [--os win|mac]
   keymap reset [--layer N] [--fn] [--os win|mac]   write the factory default layout
   keymap export FILE [--layer N] [--fn] [--os win|mac]
@@ -80,6 +81,9 @@ struct Args {
 const std::set<std::string> kValueOptions = {
     "device", "brightness", "speed", "color", "option", "layer", "os", "slot", "delay", "repeat",
     "interval", "checksum", "sleep", "deep", "bt", "24g", "deep-bt", "deep-24g"};
+// Options without a value ("dry-run" may carry one as --dry-run=v1).
+const std::set<std::string> kFlagOptions = {"help", "version", "force", "dry-run", "yes", "rainbow",
+                                            "fn",   "once",    "read"};
 
 Args parseArgs(int argc, char** argv) {
     Args a;
@@ -97,6 +101,9 @@ Args parseArgs(int argc, char** argv) {
             } else {
                 v = "1";
             }
+            // A mistyped option must not be ignored: "--colour" would silently keep the default.
+            if (!kValueOptions.count(k) && !kFlagOptions.count(k))
+                throw std::runtime_error("unknown option --" + k + " (try --help)");
             a.opt[k] = v;
         } else if (s == "-h") {
             a.opt["help"] = "1";
@@ -166,8 +173,15 @@ bool confirm(const Args& a, const std::string& question) {
     return line == "y" || line == "Y" || line == "yes";
 }
 
-uint8_t layerArg(const Args& a, const DeviceModel& m) {
-    return uint8_t(toInt(a.get("layer", "0"), 0, m.layers - 1, "--layer"));
+// --layer N, or the profile the keyboard is using. A dry run has no keyboard to ask and uses 0.
+uint8_t layerArg(const Args& a, Keyboard& kb) {
+    const DeviceModel& m = kb.model();
+    if (a.has("layer")) return uint8_t(toInt(a.get("layer"), 0, m.layers - 1, "--layer"));
+    if (a.has("dry-run")) return 0;
+    auto p = kb.getProfile();
+    uint8_t layer = p && *p < m.layers ? *p : 0;
+    std::cerr << "profile " << int(layer) << " (the active one; use --layer N for another)\n";
+    return layer;
 }
 
 uint8_t osArg(const Args& a) {
@@ -310,6 +324,10 @@ int cmdList() {
 }
 
 int run(const Args& a) {
+    if (a.has("version")) {
+        std::cout << "k86ctl " K86_VERSION_STRING "\n";
+        return 0;
+    }
     if (a.pos.empty() || a.has("help")) {
         std::cout << kUsage;
         return a.pos.empty() && !a.has("help") ? 1 : 0;
@@ -460,7 +478,7 @@ int run(const Args& a) {
 
     if (cmd == "keymap") {
         std::string sub = arg(1);
-        uint8_t layer = layerArg(a, model);
+        uint8_t layer = layerArg(a, *kb);
         bool fn = a.has("fn");
         uint8_t os = osArg(a);
         const KeyMatrix& names = kb->defaultMatrix();
@@ -534,11 +552,14 @@ int run(const Args& a) {
             std::vector<std::array<Rgb, kSlots>> frames;
             for (size_t i = 2; i < a.pos.size(); ++i) frames.push_back(readColorFile(names, a.pos[i]));
             if (frames.empty() || frames.size() > 255) throw std::runtime_error("perkey anim needs 1-255 frame files");
-            uint16_t delay = uint16_t(toInt(a.get("delay", "50"), 0, 65535, "--delay"));
+            // The YC3121 packet has one byte for the delay.
+            const long maxDelay = model.chip == Chip::YC3121 ? 255 : 65535;
+            uint16_t delay = uint16_t(toInt(a.get("delay", "50"), 0, maxDelay, "--delay"));
             kb->startUserAnimation();
             kb->session().sleep(500);
             for (size_t i = 0; i < frames.size(); ++i)
                 kb->sendUserAnimationFrame(uint8_t(i), uint8_t(frames.size()), delay, frames[i]);
+            kb->finishUpload();
         } else {
             throw std::runtime_error("unknown perkey command '" + sub + "'");
         }
@@ -567,7 +588,6 @@ int run(const Args& a) {
                 uint8_t slot = uint8_t(toInt(a.get("slot", "1"), 1, model.screenSlots, "--slot") - 1);
                 auto px = fitToScreen(img.frames[0], W, H);
                 ScreenImage si = toScreenImage(px, W, contentRect(px, W, H));
-                if (si.data.empty()) std::cerr << "warning: image is completely black; nothing to draw\n";
                 if (!kb->screenBegin(slot, 1, 0, si)) throw std::runtime_error("keyboard rejected the image upload");
                 kb->screenSendFrame(slot, 1, 0, si, progress);
             } else {
@@ -597,6 +617,7 @@ int run(const Args& a) {
                 }
                 fprintf(stderr, "\n");
             }
+            kb->finishUpload();
         } else {
             throw std::runtime_error("unknown screen command '" + sub + "'");
         }

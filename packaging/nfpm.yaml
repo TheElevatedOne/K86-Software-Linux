@@ -64,6 +64,16 @@ contents:
   - src: stage/usr/share/icons
     dst: /usr/share/icons
     type: tree
+  # Shell completions for k86ctl and k86-gui.
+  - src: stage/usr/share/bash-completion/completions
+    dst: /usr/share/bash-completion/completions
+    type: tree
+  - src: stage/usr/share/zsh/site-functions
+    dst: /usr/share/zsh/site-functions
+    type: tree
+  - src: stage/usr/share/fish/vendor_completions.d
+    dst: /usr/share/fish/vendor_completions.d
+    type: tree
   - src: README.md
     dst: /usr/share/doc/attackshark-k86/README.md
   - src: docs/PROTOCOL.md

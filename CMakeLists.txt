@@ -26,6 +26,7 @@ add_library(k86core STATIC
   src/core/simulator.cpp
 )
 target_include_directories(k86core PUBLIC src/core)
+target_compile_definitions(k86core PUBLIC K86_VERSION_STRING="${PROJECT_VERSION}")
 target_include_directories(k86core SYSTEM PRIVATE third_party/stb)
 target_compile_options(k86core PRIVATE -Wall -Wextra)
 # PIC and hidden symbols so the core can be linked into libk86 without leaking its C++ symbols.
@@ -38,7 +39,6 @@ if(K86_BUILD_LIBRARY)
   target_include_directories(k86 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
                                         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   target_link_libraries(k86 PRIVATE k86core)
-  target_compile_definitions(k86 PRIVATE K86_VERSION_STRING="${PROJECT_VERSION}")
   target_compile_options(k86 PRIVATE -Wall -Wextra)
   target_link_options(k86 PRIVATE -Wl,--no-undefined -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/lib/k86.map)
   set_target_properties(k86 PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/k86.map)
@@ -112,4 +112,14 @@ if(K86_BUILD_TESTS)
 endif()
 
 install(TARGETS k86ctl RUNTIME DESTINATION bin)
+# Shell completions (the k86-gui ones only together with k86-gui).
+set(K86_COMPLETION_TOOLS k86ctl)
+if(TARGET k86-gui)
+  list(APPEND K86_COMPLETION_TOOLS k86-gui)
+endif()
+foreach(tool ${K86_COMPLETION_TOOLS})
+  install(FILES completions/${tool}.bash DESTINATION share/bash-completion/completions RENAME ${tool})
+  install(FILES completions/_${tool} DESTINATION share/zsh/site-functions)
+  install(FILES completions/${tool}.fish DESTINATION share/fish/vendor_completions.d)
+endforeach()
 install(FILES udev/70-attackshark-k86.rules DESTINATION lib/udev/rules.d)

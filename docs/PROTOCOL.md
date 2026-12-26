@@ -64,6 +64,9 @@ counted from the first packet of the write:
 
 This port waits for the window to close after every YC3121 write: after the vendor sleep it
 repeats the device id query `8F` until two in a row complete in under 60 ms (at most 4 s).
+That includes the writes the original does not pause after: options `06`, factory reset `02`,
+clock `28`, and the end of an LCD upload (`25`) or a per-key animation upload (`19`). Only the
+system info packet `22`, which is sent every second, is not followed by a wait.
 Not verified on the YC3123, where it is off.
 
 ## Commands

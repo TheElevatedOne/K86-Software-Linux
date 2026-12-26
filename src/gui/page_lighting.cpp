@@ -243,8 +243,11 @@ void populateGroup(LightGroup* g) {
 // Approximation of an effect for the preview drawing.
 KeyLook previewLook(App* app, const KeyGeometry& k, int slot) {
     const auto& l = app->cache.light;
-    KeyLook look{k.knob ? "" : k.legend, {}, KeyLook::Style::Normal, true, 0x101114};
-    if (!l || l->mode == 0) return look;
+    // Unlit keys are drawn as plain key caps in the theme's colours.
+    KeyLook look{k.knob ? "" : k.legend, {}, KeyLook::Style::Normal, false, 0};
+    // Off, and "screen colour" (the colours come from the screen, there is nothing to show).
+    if (!l || l->mode == 0 || l->mode == 21) return look;
+    look.hasFill = true;
     double bright = 0.25 + 0.75 * l->brightness / 4.0;
     if (l->mode == 13) {  // custom: the stored picture
         size_t pat = app->cache.model && app->cache.model->chip == Chip::YC3123 ? l->option : 0;
@@ -252,7 +255,6 @@ KeyLook previewLook(App* app, const KeyGeometry& k, int slot) {
         return look;
     }
     Rgb base = l->rainbow || l->mode == 3 ? hue((k.x + k.w / 2) / kLayoutWidth) : l->color;
-    if (l->mode == 21) base = 0x808080;
     look.fill = scale(base, bright);
     return look;
 }

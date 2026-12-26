@@ -25,6 +25,8 @@ std::vector<HidCollection> parseTopLevelCollections(const std::vector<uint8_t>& 
     std::vector<HidCollection> out;
     uint32_t usagePage = 0;
     uint32_t usage = 0;
+    uint32_t usageOwnPage = 0;  // page carried by an extended (32-bit) usage, for that usage only
+    bool hasOwnPage = false;
     int depth = 0;
     size_t i = 0;
     while (i < d.size()) {
@@ -47,18 +49,19 @@ std::vector<HidCollection> parseTopLevelCollections(const std::vector<uint8_t>& 
             usagePage = value;
         } else if (type == 2 && tag == 0) {  // Local: Usage
             usage = value;
-            if (size == 4) {  // extended usage carries its own page
-                usagePage = value >> 16;
+            hasOwnPage = size == 4;  // an extended usage carries its own page
+            if (hasOwnPage) {
+                usageOwnPage = value >> 16;
                 usage = value & 0xFFFF;
             }
         } else if (type == 0 && tag == 0x0A) {  // Main: Collection
-            if (depth == 0) out.push_back({uint16_t(usagePage), uint16_t(usage)});
+            if (depth == 0) out.push_back({uint16_t(hasOwnPage ? usageOwnPage : usagePage), uint16_t(usage)});
             ++depth;
-            usage = 0;
+            usage = 0, hasOwnPage = false;
         } else if (type == 0 && tag == 0x0C) {  // Main: End Collection
             if (depth > 0) --depth;
         } else if (type == 0) {  // other main items clear local state
-            usage = 0;
+            usage = 0, hasOwnPage = false;
         }
     }
     return out;

@@ -30,6 +30,10 @@ bool App::canWrite() {
               "changes.");
         return false;
     }
+    if (reading) {
+        info("The keyboard is still being read. Try again when the progress bar is gone.");
+        return false;
+    }
     return true;
 }
 
@@ -100,10 +104,25 @@ std::function<void()> screenshotHook;
 std::atomic<SimulatedTransport*> simulator{nullptr};
 int exitCode = 0;
 
+const char* const kReadJobs[] = {"Reading settings", "Reading key maps", "Reading Fn layers",
+                                 "Reading per-key colours", "Reading macros"};
+
 // Reads everything from the keyboard. Each part fills the cache and the pages as it arrives.
 void preload(App* app) {
     const DeviceModel* m = app->cache.model;
-    if (!m) return;
+    if (!m || app->reading) return;
+    app->reading = true;
+    // One message for the whole read, whichever part fails first; the rest is not attempted.
+    auto failed = std::make_shared<bool>(false);
+    auto fail = [app, failed](const std::string& e) {
+        if (*failed) return;
+        *failed = true;
+        for (const char* what : kReadJobs) app->worker.dropQueued(what);
+        app->reading = false;
+        setProgress(app, 1.0, "Reading the keyboard failed.");
+        app->error("Reading the keyboard failed: " + e + "\nUse \"Read again\" to retry.");
+        if (screenshotHook) screenshotHook();
+    };
     const int layers = m->layers;
     const int oses = m->chip == Chip::YC3123 ? 2 : 1;
     const int patterns = m->chip == Chip::YC3123 ? 5 : 1;
@@ -149,7 +168,8 @@ void preload(App* app) {
             for (int i = 0; i < 4; ++i) step("Reading settings");
             updateProfileButtons(app);
             app->refreshPages();
-        });
+        },
+        fail);
 
     for (int l = 0; l < layers; ++l) {
         auto km = std::make_shared<KeyMatrix>();
@@ -159,7 +179,8 @@ void preload(App* app) {
                 if (size_t(l) < app->cache.keymaps.size()) app->cache.keymaps[size_t(l)] = *km;
                 step("Reading key maps");
                 if (l == app->cache.profile) app->refreshPages();
-            });
+            },
+            fail);
     }
     for (int l = 0; l < layers; ++l)
         for (int os = 0; os < oses; ++os) {
@@ -174,7 +195,8 @@ void preload(App* app) {
                     }
                     step("Reading Fn layers");
                     if (l == app->cache.profile) app->refreshPages();
-                });
+                },
+                fail);
         }
     for (int pat = 0; pat < patterns; ++pat) {
         auto pic = std::make_shared<std::array<Rgb, kSlots>>();
@@ -185,21 +207,24 @@ void preload(App* app) {
                 if (size_t(pat) < app->cache.pictures.size()) app->cache.pictures[size_t(pat)] = *pic;
                 step("Reading per-key colours");
                 if (pat == 0) app->refreshPages();
-            });
+            },
+            fail);
     }
     for (int i = 0; i < kMaxMacros; ++i) {
         auto mac = std::make_shared<Macro>();
         app->worker.post(
             "Reading macros", [mac, i](Keyboard& kb, const Worker::ProgressFn&) { *mac = kb.getMacro(uint8_t(i)); },
             [app, mac, i, step] {
-                app->cache.macros[size_t(i)] = *mac;
+                if (size_t(i) < app->cache.macros.size()) app->cache.macros[size_t(i)] = *mac;
                 step(i + 1 == kMaxMacros ? "Ready." : "Reading macros");
+                if (i + 1 == kMaxMacros) app->reading = false;
                 if (i + 1 == kMaxMacros || i % 10 == 9) app->refreshPages();
                 if (i + 1 == kMaxMacros) {
                     setProgress(app, 1.0, "Read everything from the keyboard.");
                     if (screenshotHook) screenshotHook();
                 }
-            });
+            },
+            fail);
     }
 }
 
@@ -254,11 +279,18 @@ void connectTo(App* app, const std::string& path) {
         },
         [app](const DeviceModel* model, const std::string& text) {
             app->connecting = false;
+            app->reading = false;
             if (!model) {
+                // Back off: a keyboard that was just plugged in may only need a moment (2 s, 4 s,
+                // ...), one that cannot be opened at all is tried every half minute.
+                const int wait = std::min(30, 2 << std::min(app->failures++, 4));
+                app->retryAt = g_get_monotonic_time() + wait * G_USEC_PER_SEC;
                 showConnected(app, false, "Could not open the keyboard:\n" + text);
                 app->status("Connection failed.");
                 return;
             }
+            app->failedCandidates.clear();
+            app->failures = 0;
             Cache c;
             c.model = model;
             c.loaded = true;
@@ -281,6 +313,7 @@ void connectTo(App* app, const std::string& path) {
 
 void lost(App* app) {
     app->cache = Cache{};
+    app->reading = false;
     showConnected(app, false, "The keyboard was disconnected.\nConnect it with the USB cable; it is picked up "
                               "automatically.");
     gtk_label_set_text(GTK_LABEL(app->deviceCombo), "No keyboard");
@@ -335,14 +368,23 @@ void applyTray(App* app) {
 // Looks for a keyboard while none is connected.
 gboolean hotplug(gpointer d) {
     auto* app = static_cast<App*>(d);
-    if (app->worker.connected() || app->connecting) return G_SOURCE_CONTINUE;
+    if (app->worker.connected() || app->connecting || app->hotplugPaused) return G_SOURCE_CONTINUE;
     if (!app->opt.dryRun.empty()) {
         connectTo(app, {});
         return G_SOURCE_CONTINUE;
     }
-    auto cands = findCandidates();
-    if (cands.empty()) return G_SOURCE_CONTINUE;
-    connectTo(app, cands[0].info.path);
+    std::string cands;
+    for (const auto& c : findCandidates()) cands += c.info.path + "\n";
+    if (cands.empty()) {
+        app->failedCandidates.clear();
+        return G_SOURCE_CONTINUE;
+    }
+    // The devices that just failed (no permission, or another keyboard with the K86's USB ids)
+    // are left alone for a while; a newly plugged one is tried at once.
+    if (cands != app->failedCandidates) app->failures = 0;
+    else if (g_get_monotonic_time() < app->retryAt) return G_SOURCE_CONTINUE;
+    app->failedCandidates = cands;
+    connectTo(app, {});  // the first candidate that really is a K86
     return G_SOURCE_CONTINUE;
 }
 
@@ -481,6 +523,11 @@ void takeScreenshots(App* app) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--version") {  // works without a display
+            std::printf("k86-gui " K86_VERSION_STRING "\n");
+            return 0;
+        }
     if (!gtk_init_check(&argc, &argv)) {
         bool selfTest = false;
         for (int i = 1; i < argc; ++i) selfTest |= std::string(argv[i]) == "--self-test";
@@ -507,7 +554,8 @@ int main(int argc, char** argv) {
                 "  --read-only    never write to the keyboard (everything is still read)\n"
                 "  --page NAME    start on a page: keys, fn, lighting, perkey, macros, screen, settings\n"
                 "  --screenshot   read the keyboard, save every page as PREFIX-NAME.png and exit\n"
-                "  --self-test    click through every page against a simulated keyboard and check the writes\n");
+                "  --self-test    click through every page against a simulated keyboard and check the writes\n"
+                "  --version      print the version\n");
             return a == "--help" || a == "-h" ? 0 : 1;
         }
     }
@@ -525,6 +573,32 @@ int main(int argc, char** argv) {
     addCss();
     gtk_window_set_default_icon_name("k86-gui");
     App* a = app.get();
+
+    // One k86-gui per keyboard: two of them would mix their commands and answers. A second start
+    // (e.g. from the menu while the first sits in the tray) shows the first one's window instead.
+    // Simulated and off-screen runs touch no keyboard and may run side by side.
+    GApplication* instance = nullptr;
+    if (opt.dryRun.empty() && opt.screenshot.empty()) {
+        instance = g_application_new("io.github.theelevatedone.k86-gui", GApplicationFlags(0));
+        GError* err = nullptr;
+        if (!g_application_register(instance, nullptr, &err)) {
+            g_clear_error(&err);  // no session bus: run without the guard
+            g_clear_object(&instance);
+        } else if (g_application_get_is_remote(instance)) {
+            g_application_activate(instance);
+            g_dbus_connection_flush_sync(g_application_get_dbus_connection(instance), nullptr, nullptr);
+            g_object_unref(instance);
+            std::fprintf(stderr, "k86-gui is already running; showing its window\n");
+            return 0;
+        } else {
+            g_signal_connect(instance, "activate", G_CALLBACK(+[](GApplication*, gpointer d) {
+                                 auto* a = static_cast<App*>(d);
+                                 if (a->window) setWindowVisible(a, true);
+                             }),
+                             a);
+        }
+    }
+
     if (opt.selfTest) {
         // Never touch the user's settings from the self-test.
         gchar* dir = g_dir_make_tmp("k86-gui-selftest-XXXXXX", nullptr);
@@ -580,7 +654,12 @@ int main(int argc, char** argv) {
     a->worker.onError = [a](const std::string& what, const std::string& e) { a->error(what + " failed: " + e); };
     a->worker.onLost = [a] { lost(a); };
     a->reload = [a] {
-        if (!a->worker.connected()) return;
+        if (!a->worker.connected()) {  // look for the keyboard now instead of at the next retry
+            a->retryAt = 0;
+            a->failures = 0;
+            hotplug(a);
+            return;
+        }
         preload(a);
     };
 
@@ -629,6 +708,7 @@ int main(int argc, char** argv) {
     gtk_main();
     g_source_remove(a->hotplugTimer);
     a->tray.reset();
+    g_clear_object(&instance);
     if (opt.selfTest) {  // remove the temporary settings file and its directory
         gchar* dir = g_path_get_dirname(a->settingsPath.c_str());
         g_unlink(a->settingsPath.c_str());

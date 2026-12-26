@@ -82,6 +82,15 @@ struct App {
     std::vector<Page> pages;
     guint hotplugTimer = 0;
     bool connecting = false;
+    // While the keyboard is being read the cache still holds factory defaults for the parts
+    // that have not arrived, so nothing may be written from it (see canWrite()).
+    bool reading = false;
+    // Hotplug: the candidates of the last failed connection, how often they failed in a row and
+    // when to try them again.
+    std::string failedCandidates;
+    int failures = 0;
+    gint64 retryAt = 0;
+    bool hotplugPaused = false;  // self-test: look at the disconnected window before reconnecting
     int updating = 0;  // > 0 while widgets are filled from the cache (suppresses writes)
     AppSettings settings;
     std::string settingsPath;

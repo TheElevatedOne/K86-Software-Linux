@@ -8,6 +8,8 @@
 namespace k86 {
 
 constexpr size_t kMacroBytes = 256;
+// The last four bytes of a slot stay zero: they are the end marker the firmware looks for.
+constexpr size_t kMacroDataBytes = kMacroBytes - 4;
 constexpr int kMaxMacros = 50;  // the original UI allocates macro slots 0..49
 
 struct MacroEvent {
@@ -23,10 +25,14 @@ struct Macro {
     std::vector<MacroEvent> events;
 };
 
-// Encodes into the 256-byte slot layout. Throws std::runtime_error if it does not fit.
+// Encodes into the 256-byte slot layout. Throws std::runtime_error if it does not fit
+// (repeat count and events may take kMacroDataBytes).
 std::vector<uint8_t> encodeMacro(const Macro& m);
 // Decodes a slot read back from the keyboard (port of the original `buffToMacroEvents`).
 Macro decodeMacro(const std::vector<uint8_t>& buf);
+// True if `buf` (the first pages of a slot) already contains the end of the macro, i.e. the
+// rest of the slot does not need to be read.
+bool macroTerminated(const std::vector<uint8_t>& buf);
 
 // Text form: tokens separated by spaces.
 //   +A / -A            key down / key up       (HID key names, see keycodes)

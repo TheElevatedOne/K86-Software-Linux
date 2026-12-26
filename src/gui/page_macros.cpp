@@ -163,7 +163,9 @@ void stopRecording(MacrosPage* p) {
     if (p->releaseId) g_signal_handler_disconnect(p->app->window, p->releaseId);
     p->pressId = p->releaseId = 0;
     p->down.clear();
-    if (!p->work.events.empty()) p->work.events.back().delayMs = 10;
+    // The last recorded event has nothing after it to time; lastEvent is 0 if nothing was recorded.
+    if (p->lastEvent && !p->work.events.empty()) p->work.events.back().delayMs = 10;
+    p->lastEvent = 0;
     fillStore(p);
 }
 

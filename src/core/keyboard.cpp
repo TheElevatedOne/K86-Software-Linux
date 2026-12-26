@@ -4,6 +4,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <stdexcept>
 
@@ -276,6 +277,7 @@ public:
         n[3] = uint8_t(b("fnMatrix"));
         n[4] = uint8_t(b("powerSave"));
         s_.send(n, Checksum::Bit7);
+        vendorSleep();
     }
 
     KeyMatrix getKeyMatrix(uint8_t layer) override {
@@ -307,6 +309,7 @@ public:
         vendorSleep();
     }
     void setFnKey(uint8_t layer, uint8_t, uint8_t slot, const KeyAction& a) override {
+        if (slot > 127) throw std::runtime_error("slot out of range");
         auto n = zeros(64);
         n[0] = 0x15;
         n[1] = layer;
@@ -337,7 +340,7 @@ public:
 
     void factoryReset() override {
         s_.send({0x02}, Checksum::Bit7);
-        s_.sleep(4000);
+        vendorSleep(4000);
     }
 
 protected:
@@ -472,6 +475,7 @@ public:
         vendorSleep();
     }
     void setFnKey(uint8_t layer, uint8_t os, uint8_t slot, const KeyAction& a) override {
+        if (slot > 127) throw std::runtime_error("slot out of range");
         auto n = zeros(64);
         n[0] = 0x10, n[1] = os, n[2] = layer, n[3] = slot;
         std::copy(a.begin(), a.end(), n.begin() + 8);
@@ -514,7 +518,7 @@ public:
         auto e = zeros(64);
         e[0] = 0x01;
         s_.send(e, Checksum::Bit7);
-        s_.sleep(2000);
+        vendorSleep(2000);
     }
 
 protected:
@@ -597,7 +601,9 @@ std::vector<uint8_t> Keyboard::readPaged(const std::function<std::vector<uint8_t
 }
 
 void Keyboard::setLight(const LightSetting& l) {
-    if (l.speed > maxSpeed()) throw std::runtime_error("speed out of range");
+    if (l.speed > model_.maxSpeed) throw std::runtime_error("speed out of range");
+    if (l.brightness > model_.maxBrightness) throw std::runtime_error("brightness out of range");
+    if (l.option > 15) throw std::runtime_error("option out of range");
     auto e = zeros(64);
     e[0] = 0x07;
     uint8_t r = uint8_t(l.option << 4 | (l.rainbow ? kDazzle : kNormal));
@@ -619,7 +625,8 @@ std::optional<LightSetting> Keyboard::getLight() {
     t[0] = 0x87;
     Report e = s_.query(t, Checksum::Bit7);
     if (e[1] > 24 && e[1] != kModeUserAnimation) return std::nullopt;
-    return decodeLight(e, std::max(0, int(maxSpeed()) - int(e[2])), e[1] == kModeMusic3 || e[1] == kModeMusic2, kDazzle, kNormal);
+    const int speed = std::clamp(int(maxSpeed()) - int(e[2]), 0, model_.maxSpeed);
+    return decodeLight(e, speed, e[1] == kModeMusic3 || e[1] == kModeMusic2, kDazzle, kNormal);
 }
 
 bool Keyboard::leaveUserAnimation() {
@@ -636,6 +643,9 @@ bool Keyboard::leaveUserAnimation() {
 // answers them too.
 void Keyboard::setSideLight(const LightSetting& l) {
     if (model_.sideLightModes.empty()) throw std::runtime_error(model_.displayName + " has no side light");
+    if (l.speed > model_.maxSideSpeed) throw std::runtime_error("speed out of range");
+    if (l.brightness > model_.maxBrightness) throw std::runtime_error("brightness out of range");
+    if (l.option > 15) throw std::runtime_error("option out of range");
     auto e = zeros(64);
     e[0] = 0x08;
     uint8_t a = uint8_t(l.option << 4 | (l.rainbow ? kDazzle : kNormal));
@@ -665,10 +675,9 @@ Macro Keyboard::getMacro(uint8_t index) {
         n[0] = 0x8B, n[1] = index, n[2] = uint8_t(p);
         Report r = s_.query(n, Checksum::Bit7);
         buf.insert(buf.end(), r.begin(), r.end());
-        bool end = false;
-        for (size_t i = 0; i + 3 < r.size(); ++i)
-            if (!r[i] && !r[i + 1] && !r[i + 2] && !r[i + 3]) end = true;
-        if (end) break;
+        // Stop at the page that holds the end marker. The marker is found by walking the
+        // events: four zero bytes can also be part of one (a mouse move of 0,0).
+        if (macroTerminated(buf)) break;
     }
     return decodeMacro(buf);
 }
@@ -690,6 +699,8 @@ void Keyboard::setMacro(uint8_t index, const Macro& m) {
 }
 
 bool Keyboard::screenBegin(uint8_t frame, uint8_t frameCount, uint8_t delay, const ScreenImage& img) {
+    // Black is "nothing drawn" on the LCD, so a black picture is cropped to no data at all.
+    if (img.data.empty()) throw std::runtime_error("the image is completely black: there is nothing to upload");
     auto i = zeros(64);
     uint32_t s = uint32_t(img.data.size());
     i[0] = 0xA5, i[1] = frame, i[2] = frameCount, i[3] = delay;
@@ -730,7 +741,10 @@ void Keyboard::syncClock() {
     t[8] = uint8_t(year >> 8), t[9] = uint8_t(year & 0xFF), t[10] = uint8_t(lt.tm_mon + 1);
     t[11] = uint8_t(lt.tm_mday), t[12] = uint8_t(lt.tm_hour), t[13] = uint8_t(lt.tm_min), t[14] = uint8_t(lt.tm_sec);
     s_.send(t, Checksum::Bit7, 0);
+    vendorSleep();
 }
+
+void Keyboard::finishUpload() { vendorSleep(); }
 
 void Keyboard::sendSystemInfo(const SystemInfo& in) {
     auto gb = [](double bytes) { return uint16_t(std::llround(bytes / 1024.0 / 1024.0 / 1024.0)); };
@@ -775,8 +789,9 @@ std::string slotName(const KeyMatrix& d, int slot) {
 std::optional<int> findSlot(const KeyMatrix& d, const std::string& nameIn) {
     std::string name = lower(nameIn);
     auto numeric = [](const std::string& s, int& v) {
-        if (s.empty() || !std::all_of(s.begin(), s.end(), ::isdigit)) return false;
-        v = std::stoi(s);
+        if (s.empty() || s.size() > 6) return false;
+        if (!std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) return false;
+        v = int(std::strtol(s.c_str(), nullptr, 10));
         return true;
     };
     int v;

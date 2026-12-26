@@ -17,11 +17,51 @@ struct Color {
 Color hex(uint32_t c) { return {(c >> 16 & 0xFF) / 255.0, (c >> 8 & 0xFF) / 255.0, (c & 0xFF) / 255.0}; }
 void set(cairo_t* cr, Color c, double a = 1) { cairo_set_source_rgba(cr, c.r, c.g, c.b, a); }
 
-const Color kCase = hex(0x1B1D22), kCaseEdge = hex(0x2C2F36);
-const Color kCap = hex(0x353840), kCapEdge = hex(0x4D525C), kCapHover = hex(0x41454F);
-const Color kText = hex(0xECEDEF), kTextDim = hex(0x8A8F99), kCorner = hex(0xA3A8B2);
-const Color kAccent = hex(0xFF8A1F);  // selection (Attack Shark orange)
-const Color kChanged = hex(0x4EA1FF), kFunction = hex(0x37B39A);
+Color mix(Color a, Color b, double t) {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t};
+}
+
+// Colours of the drawing, taken from the GTK theme of the widget so that it follows the
+// system theme (light or dark). Only the per-key LED colours are the keyboard's own.
+struct Palette {
+    Color caseBg, caseEdge, knob;
+    Color cap, capEdge, capHover, capDim;
+    Color text, textDim, corner;
+    Color accent;                 // selection
+    Color changed, changedText;   // key that differs from the factory layout
+    Color function, functionText; // factory Fn function
+};
+
+Palette themePalette(GtkWidget* w) {
+    GtkStyleContext* ctx = gtk_widget_get_style_context(w);
+    auto named = [ctx](const char* name, Color fallback) {
+        GdkRGBA c;
+        return gtk_style_context_lookup_color(ctx, name, &c) ? Color{c.red, c.green, c.blue} : fallback;
+    };
+    GdkRGBA f;
+    gtk_style_context_get_color(ctx, gtk_style_context_get_state(ctx), &f);
+    const Color fg = named("theme_fg_color", {f.red, f.green, f.blue});
+    const bool dark = 0.2126 * fg.r + 0.7152 * fg.g + 0.0722 * fg.b > 0.5;
+    const Color bg = named("theme_bg_color", dark ? Color{0.18, 0.18, 0.18} : Color{0.96, 0.96, 0.96});
+    const Color base = named("theme_base_color", bg);
+    Palette p;
+    p.caseBg = base;
+    p.caseEdge = named("borders", mix(bg, fg, 0.25));
+    p.knob = mix(base, fg, 0.10);
+    p.cap = mix(bg, fg, 0.08);
+    p.capEdge = mix(p.cap, fg, 0.25);
+    p.capHover = mix(p.cap, fg, 0.14);
+    p.capDim = mix(p.cap, base, 0.65);
+    p.text = fg;
+    p.textDim = named("insensitive_fg_color", mix(fg, p.cap, 0.5));
+    p.corner = mix(fg, p.cap, 0.35);
+    p.accent = named("theme_selected_bg_color", fg);
+    p.changed = named("warning_color", p.accent);
+    p.changedText = mix(p.changed, fg, 0.55);
+    p.function = named("success_color", p.accent);
+    p.functionText = mix(p.function, fg, 0.55);
+    return p;
+}
 
 void roundedRect(cairo_t* cr, double x, double y, double w, double h, double r) {
     cairo_new_sub_path(cr);
@@ -186,19 +226,20 @@ int KeyboardView::slotAt(double x, double y) const {
 void KeyboardView::draw(cairo_t* cr) {
     Transform t = transform();
     const double s = t.scale;
+    const Palette pal = themePalette(area_);
     // Case.
     roundedRect(cr, t.ox - kPad * s, t.oy - kPad * s, (kLayoutWidth + 2 * kPad) * s, (kLayoutHeight + 2 * kPad) * s,
                 12 * s);
-    set(cr, kCase);
+    set(cr, pal.caseBg);
     cairo_fill_preserve(cr);
-    set(cr, kCaseEdge);
+    set(cr, pal.caseEdge);
     cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
     if (!model_) return;
 
     // Knob body (the three zones are drawn as slices of it).
     cairo_arc(cr, t.ox + kKnobCx * s, t.oy + kKnobCy * s, kKnobR * s, 0, 2 * M_PI);
-    set(cr, hex(0x2A2D33));
+    set(cr, pal.knob);
     cairo_fill(cr);
 
     for (const auto& k : k86Layout()) {
@@ -217,8 +258,8 @@ void KeyboardView::draw(cairo_t* cr) {
         } else {
             roundedRect(cr, x + 1, y + 1, w - 2, h - 2, 5 * s);
         }
-        Color fill = hov ? kCapHover : kCap;
-        if (look.style == KeyLook::Style::Disabled || look.style == KeyLook::Style::Dim) fill = hex(0x26282D);
+        Color fill = hov ? pal.capHover : pal.cap;
+        if (look.style == KeyLook::Style::Disabled || look.style == KeyLook::Style::Dim) fill = pal.capDim;
         if (look.hasFill) fill = hex(look.fill);
         set(cr, fill);
         cairo_fill_preserve(cr);
@@ -226,22 +267,23 @@ void KeyboardView::draw(cairo_t* cr) {
             cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
             cairo_fill_preserve(cr);
         }
-        Color edge = kCapEdge;
+        Color edge = pal.capEdge;
         double lw = 1.2;
-        if (look.style == KeyLook::Style::Changed) edge = kChanged, lw = 1.8;
-        if (look.style == KeyLook::Style::Function) edge = kFunction, lw = 1.8;
-        if (sel) edge = kAccent, lw = 3.0;
+        if (look.style == KeyLook::Style::Changed) edge = pal.changed, lw = 1.8;
+        if (look.style == KeyLook::Style::Function) edge = pal.function, lw = 1.8;
+        if (sel) edge = pal.accent, lw = 3.0;
         set(cr, edge);
         cairo_set_line_width(cr, lw);
         cairo_stroke(cr);
         cairo_restore(cr);
 
         // Labels.
-        Color tc = kText;
-        if (look.hasFill) tc = luminance(look.fill) > 0.55 ? hex(0x15171A) : hex(0xFFFFFF);
-        else if (look.style == KeyLook::Style::Disabled || look.style == KeyLook::Style::Dim) tc = kTextDim;
-        else if (look.style == KeyLook::Style::Changed) tc = hex(0xBFDCFF);
-        else if (look.style == KeyLook::Style::Function) tc = hex(0xB6F0E2);
+        Color tc = pal.text;
+        // On an LED colour the label is black or white, whichever is readable.
+        if (look.hasFill) tc = luminance(look.fill) > 0.55 ? hex(0x000000) : hex(0xFFFFFF);
+        else if (look.style == KeyLook::Style::Disabled || look.style == KeyLook::Style::Dim) tc = pal.textDim;
+        else if (look.style == KeyLook::Style::Changed) tc = pal.changedText;
+        else if (look.style == KeyLook::Style::Function) tc = pal.functionText;
         if (k.knob) {
             set(cr, tc);
             const char* glyph = k.id == "AudioVolumeDown" ? "−" : k.id == "AudioVolumeUp" ? "+" : "●";
@@ -250,7 +292,7 @@ void KeyboardView::draw(cairo_t* cr) {
             continue;
         }
         if (!look.corner.empty()) {
-            Color cc = look.hasFill ? tc : kCorner;
+            Color cc = look.hasFill ? tc : pal.corner;
             set(cr, cc, look.hasFill ? 0.75 : 1);
             cornerText(cr, look.corner, x + 5 * s, y + 3 * s, 8.5 * s);
         }
@@ -258,7 +300,7 @@ void KeyboardView::draw(cairo_t* cr) {
         double cy = y + h / 2 + (look.corner.empty() ? 0 : 4 * s);
         centeredText(cr, look.text, x + w / 2, cy, w - 7 * s, 12 * s, look.style == KeyLook::Style::Changed);
         if (look.style == KeyLook::Style::Disabled && !look.hasFill) {
-            set(cr, kTextDim, 0.7);
+            set(cr, pal.textDim, 0.7);
             cairo_set_line_width(cr, 1.2);
             cairo_move_to(cr, x + w * 0.25, cy);
             cairo_line_to(cr, x + w * 0.75, cy);
@@ -267,7 +309,7 @@ void KeyboardView::draw(cairo_t* cr) {
     }
     // Knob outline and zone separators.
     cairo_arc(cr, t.ox + kKnobCx * s, t.oy + kKnobCy * s, kKnobR * s, 0, 2 * M_PI);
-    set(cr, kCapEdge);
+    set(cr, pal.capEdge);
     cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
 }

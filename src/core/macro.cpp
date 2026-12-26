@@ -57,14 +57,20 @@ std::vector<uint8_t> encodeMacro(const Macro& m) {
             out.push_back(uint8_t(d >> 8));
         }
     }
-    if (out.size() > kMacroBytes)
-        throw std::runtime_error("macro too long: " + std::to_string(out.size()) + " bytes (max 256)");
+    if (out.size() > kMacroDataBytes)
+        throw std::runtime_error("macro too long: " + std::to_string(out.size()) + " bytes (max " +
+                                 std::to_string(kMacroDataBytes) + ")");
     out.resize(kMacroBytes, 0);
     return out;
 }
 
-Macro decodeMacro(const std::vector<uint8_t>& t) {
+namespace {
+
+// Walks the events of a slot. `complete` (if given) tells whether the end marker lies inside
+// `t`, as opposed to the walk running off the end of the bytes read so far.
+Macro walkMacro(const std::vector<uint8_t>& t, bool* complete) {
     Macro m;
+    if (complete) *complete = false;
     if (t.size() < 6) return m;
     auto at = [&](size_t i) -> uint8_t { return i < t.size() ? t[i] : 0; };
     m.repeat = uint16_t(at(0) | (at(1) << 8));
@@ -106,10 +112,23 @@ Macro decodeMacro(const std::vector<uint8_t>& t) {
             if (known) m.events.push_back(e);
         }
         s[0] = at(i), s[1] = at(i + 1), s[2] = at(i + 2), s[3] = at(i + 3);
-        if (!s[0] && !s[1] && !s[2] && !s[3]) break;
+        if (!s[0] && !s[1] && !s[2] && !s[3]) {
+            if (complete) *complete = i + 4 <= t.size();
+            break;
+        }
         i += 4;
     }
     return m;
+}
+
+}  // namespace
+
+Macro decodeMacro(const std::vector<uint8_t>& t) { return walkMacro(t, nullptr); }
+
+bool macroTerminated(const std::vector<uint8_t>& t) {
+    bool complete = false;
+    walkMacro(t, &complete);
+    return complete;
 }
 
 std::string macroToString(const Macro& m) {

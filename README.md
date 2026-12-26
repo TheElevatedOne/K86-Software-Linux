@@ -70,17 +70,21 @@ plugged in later), reads every setting from it, and shows:
 * **Keys** and **Fn layer** – a drawing of the K86. Click a key (Ctrl-click for several), then pick
   what it should do: another key (with Ctrl / Shift / Alt / Win for combinations), media keys,
   mouse buttons, a macro, lighting, side light, connection or profile functions. The change is
-  written right away. Changed keys are outlined in blue; the Fn layer shows the factory functions
-  in green.
+  written right away. Changed keys and the factory functions of the Fn layer are outlined. The
+  drawing uses the colours of your GTK theme.
 * **Lighting** – effects of the backlight and side light with brightness, speed, direction and
   colour, applied as you change them, with a preview.
 * **Per-key colours** – paint keys for the Custom effect (click or drag), then apply.
 * **Macros** – the 50 macro slots, with an event editor, recording from the keyboard and
   adjustable delays.
 * **Screen** – images and GIFs for the LCD, clock sync.
-* **Settings** – debounce, sleep timers, option switches, firmware versions, factory reset,
-  and the window's own options: tray icon, keep running in the tray when the window is closed,
-  start minimized to the tray (saved in `~/.config/k86-gui/settings.ini`).
+* **Settings** – in categories: *Keyboard* (debounce, sleep timers), *Options* (option
+  switches), *Application* (tray icon, keep running in the tray when the window is closed, start
+  minimized to the tray; saved in `~/.config/k86-gui/settings.ini`) and *Device* (firmware
+  versions, factory reset).
+
+While the keyboard is being read (the progress bar at the bottom), nothing can be written to it.
+Only one k86-gui runs at a time: starting it again shows the window of the running one.
 
 The tray icon (libayatana-appindicator) needs a tray that supports AppIndicator /
 StatusNotifierItem: KDE, waybar, GNOME with the AppIndicator extension, and so on. Its menu
@@ -109,7 +113,8 @@ k86ctl light set wave --brightness 4 --speed 3 --option 1 --rainbow
 k86ctl light set static --color ff8800
 k86ctl sidelight set breath --color 00ffff
 k86ctl keys                                          # key slot names
-k86ctl keymap set CapsLock LCtrl --layer 0
+k86ctl keymap set CapsLock LCtrl                     # in the active profile
+k86ctl keymap set CapsLock LCtrl --layer 0           # in profile 0
 k86ctl keymap set F12 consumer:Calculator --fn
 k86ctl keymap set Pause conn:BT2                     # K86 functions have names too
 k86ctl macro set 0 "+LCtrl/5 C/20 -LCtrl" && k86ctl keymap set Pause macro:0
@@ -122,7 +127,8 @@ k86ctl sysinfo --interval 1
 k86ctl --dry-run=v1 light set breath                 # print the reports, no hardware
 ```
 
-Run `k86ctl --help` and `k86ctl actions` for the full syntax.
+Run `k86ctl --help` and `k86ctl actions` for the full syntax. Completions for bash, zsh and fish
+are installed with the packages (`completions/` in the source tree).
 
 ## Library (libk86)
 

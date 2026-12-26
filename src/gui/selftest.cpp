@@ -482,14 +482,18 @@ int runSelfTest(App* app, SimulatedTransport* sim) {
     check(sw && opts.count("wasdSwap") && opts["wasdSwap"] == 1, "WASD swap option written");
     check(slp && slp->bluetooth == 300, "Bluetooth sleep 300 s written");
     check(app->errorCount == 0, "no errors so far");
-    // An out-of-range sleep time is refused before anything is sent.
+    // The form only accepts sleep times the keyboard supports, and Revert undoes an unsaved edit.
     int errs = app->errorCount;
     mark = writeCount(app, sim);
     GtkWidget* deepBt = gridValue(set, "Deep sleep after, Bluetooth (s)");
     if (deepBt) gtk_spin_button_set_value(GTK_SPIN_BUTTON(deepBt), 1);  // below the minimum on both chips
-    click(findButton(set, "Save settings"), "Save settings (invalid)");
-    settle(app);
-    check(app->errorCount == errs + 1 && writeCount(app, sim) == mark, "invalid sleep time refused");
+    check(deepBt && gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(deepBt)) == app->cache.model->deepSleepMin,
+          "an out-of-range sleep time is not accepted");
+    // An unsaved edit survives the refresh that other pages trigger.
+    app->refreshPages();
+    check(deepBt && gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(deepBt)) == app->cache.model->deepSleepMin,
+          "a refresh keeps unsaved settings");
+    check(app->errorCount == errs && writeCount(app, sim) == mark, "nothing written by editing the form");
     click(findButton(set, "Revert"), "Revert settings");
     pump(30);
     check(deepBt && gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(deepBt)) == slp->deepBluetooth,
@@ -563,6 +567,8 @@ int runSelfTest(App* app, SimulatedTransport* sim) {
     // Pulling the cable: a write fails with ENODEV, the queued reads are dropped without an error
     // each, the window shows the "connect your keyboard" page and picks the keyboard up again (the
     // dry run reconnects a fresh simulator on the next hotplug poll). `sim` is gone after this.
+    // The hotplug poll runs every 2 s and must not reconnect before the checks below have looked.
+    app->hotplugPaused = true;
     app->worker.post("Self-test unplug", [sim](Keyboard&, const Worker::ProgressFn&) { sim->unplugged = true; });
     page(app, "keys");
     kv[0]->onClick(caps, false);
@@ -572,6 +578,8 @@ int runSelfTest(App* app, SimulatedTransport* sim) {
     check(!app->worker.connected() && app->worker.pending() == 0, "unplugged keyboard noticed");
     check(std::string(gtk_stack_get_visible_child_name(GTK_STACK(app->outer))) == "empty",
           "window shows the connect page");
+    check(!app->reading, "reading state cleared after the disconnect");
+    app->hotplugPaused = false;
     for (int i = 0; i < 800 && !(app->worker.connected() && app->worker.pending() == 0 && app->cache.loaded); ++i)
         pump(10);
     settle(app);

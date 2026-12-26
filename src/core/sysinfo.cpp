@@ -3,6 +3,8 @@
 #include <dirent.h>
 #include <sys/statvfs.h>
 
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -16,6 +18,15 @@ std::string readLine(const std::string& path) {
     std::string s;
     std::getline(f, s);
     return s;
+}
+
+// Millidegrees from sysfs to degrees; false if the text is not a number.
+bool milliDegrees(const std::string& text, int& out) {
+    char* end = nullptr;
+    long v = strtol(text.c_str(), &end, 10);
+    if (text.empty() || end == text.c_str()) return false;
+    out = int(v / 1000);
+    return true;
 }
 
 std::vector<std::string> listDir(const std::string& path) {
@@ -34,17 +45,16 @@ int cpuTemperature() {
         std::string base = "/sys/class/hwmon/" + h;
         std::string name = readLine(base + "/name");
         if (name == "coretemp" || name == "k10temp" || name == "zenpower" || name == "cpu_thermal") {
-            std::string v = readLine(base + "/temp1_input");
-            if (!v.empty()) return std::stoi(v) / 1000;
+            int t;
+            if (milliDegrees(readLine(base + "/temp1_input"), t)) return t;
         }
     }
     int fallback = -1;
     for (const auto& z : listDir("/sys/class/thermal")) {
         if (z.rfind("thermal_zone", 0) != 0) continue;
         std::string base = "/sys/class/thermal/" + z;
-        std::string v = readLine(base + "/temp");
-        if (v.empty()) continue;
-        int t = std::stoi(v) / 1000;
+        int t;
+        if (!milliDegrees(readLine(base + "/temp"), t)) continue;
         std::string type = readLine(base + "/type");
         if (type == "x86_pkg_temp" || type.find("cpu") != std::string::npos) return t;
         if (fallback < 0) fallback = t;
@@ -84,7 +94,7 @@ SystemInfo SystemInfoCollector::sample() {
     for (auto x : v) tot += x;
     if (prevTotal_ && tot > prevTotal_) {
         double dt = double(tot - prevTotal_), di = double(idle - prevIdle_);
-        s.cpuUsagePercent = int((1.0 - di / dt) * 100.0 + 0.5);
+        s.cpuUsagePercent = int(std::lround((1.0 - di / dt) * 100.0));
     }
     prevIdle_ = idle, prevTotal_ = tot;
 

@@ -1,0 +1,90 @@
+#compdef k86ctl
+
+_k86ctl() {
+    local curcontext=$curcontext state line
+    local -a global commands modes side_modes
+    global=(
+        '--device[hidraw node to use]:device:_files -g "/dev/hidraw*"'
+        '--force[skip the firmware id check]'
+        '--dry-run=-[do not touch hardware, print the reports]::firmware:(v1 v2)'
+        '--yes[do not ask for confirmation]'
+        '--version[print the version]'
+        '(-h --help)'{-h,--help}'[show help]'
+    )
+    commands=(
+        'list:list detected keyboards'
+        'info:firmware id, versions and current settings'
+        'profile:show or select the active profile'
+        'light:backlight effect'
+        'sidelight:side light effect'
+        'debounce:show or set the debounce time'
+        'sleep:show or set the sleep timers'
+        'options:show or change keyboard option flags'
+        'keys:list the key slots'
+        'actions:list the key action syntax'
+        'keymap:show or change key assignments'
+        'macro:show or change macros'
+        'perkey:per-key colours of the custom effect'
+        'screen:LCD image, clock and language'
+        'sysinfo:stream CPU, RAM, disk and network stats to the screen'
+        'reset:factory reset'
+        'raw:send a raw command'
+    )
+    modes=(off static breath neon wave ripple raindrop snake reactive converge sinewave kaleidoscope
+           linewave custom laser circlewave dazzle raindown meteor reactiveoff music screencolor)
+    side_modes=(off static breath neon wave snake)
+
+    _arguments -C $global '1:command:->command' '*::argument:->args' && return
+    case $state in
+        command) _describe -t commands 'command' commands ;;
+        args)
+            case $words[1] in
+                profile) _arguments $global '1:profile:(0 1 2)' ;;
+                light)
+                    _arguments $global '1:action:(modes set)' "2:effect:($modes)" \
+                        '--brightness[0-4]:brightness:(0 1 2 3 4)' '--speed[0-4]:speed:(0 1 2 3 4)' \
+                        '--color[colour, RRGGBB]:colour:' '--rainbow[multi-colour]' \
+                        '--option[direction or pattern]:number:'
+                    ;;
+                sidelight)
+                    _arguments $global '1:action:(modes set)' "2:effect:($side_modes)" \
+                        '--brightness[0-4]:brightness:(0 1 2 3 4)' '--speed[0-3]:speed:(0 1 2 3)' \
+                        '--color[colour, RRGGBB]:colour:' '--rainbow[multi-colour]'
+                    ;;
+                debounce) _arguments $global '1:milliseconds:' ;;
+                sleep)
+                    _arguments $global '--sleep[sleep after, both radios]:seconds:' \
+                        '--deep[deep sleep after, both radios]:seconds:' '--bt[sleep after, Bluetooth]:seconds:' \
+                        '--24g[sleep after, 2.4 GHz]:seconds:' '--deep-bt[deep sleep after, Bluetooth]:seconds:' \
+                        '--deep-24g[deep sleep after, 2.4 GHz]:seconds:'
+                    ;;
+                options) _arguments $global '*:NAME=VALUE:' ;;
+                keymap)
+                    _arguments $global '1:action:(show set reset export import)' '*:argument:_files' \
+                        '--layer[profile, default the active one]:profile:(0 1 2)' '--fn[the Fn layer]' \
+                        '--os[Fn layer variant]:system:(win mac)'
+                    ;;
+                macro)
+                    _arguments $global '1:action:(show set clear)' '2:slot (0-49):' '3:events:' \
+                        '--repeat[repeat count]:count:'
+                    ;;
+                perkey)
+                    _arguments $global '1:action:(show set fill anim)' '*:argument:_files' \
+                        '--layer[pattern]:pattern:(0 1 2 3 4)' '--delay[frame delay]:delay:'
+                    ;;
+                screen)
+                    _arguments $global '1:action:(upload clock language erase)' '2:image:_files' \
+                        '--slot[still image slot]:slot:(1 2 3 4 5)' '--delay[GIF frame delay in ms]:milliseconds:'
+                    ;;
+                sysinfo) _arguments $global '--interval[seconds between updates]:seconds:' '--once[send once]' ;;
+                raw)
+                    _arguments $global '*:hex byte:' '--checksum[checksum type]:type:(bit7 bit8 none)' \
+                        '--read[read the answer]'
+                    ;;
+                *) _arguments $global ;;
+            esac
+            ;;
+    esac
+}
+
+_k86ctl "$@"

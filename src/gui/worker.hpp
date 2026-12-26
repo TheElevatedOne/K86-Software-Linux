@@ -32,6 +32,8 @@ public:
     using Job = std::function<void(k86::Keyboard&, const ProgressFn&)>;
 
     Worker();
+    // Finishes the queued writes first (a change made right before quitting is not lost);
+    // queued reads are dropped.
     ~Worker();
 
     // Opens a device on the worker thread, replacing the current one. `done` runs on the main

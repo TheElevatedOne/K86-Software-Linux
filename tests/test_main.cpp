@@ -110,6 +110,9 @@ void testSlots() {
     CHECK(findSlot(d, "Fn") == 65);
     CHECK(findSlot(d, "@97") == 97);
     CHECK(findSlot(d, "VolumeUp") == 97);
+    CHECK(!findSlot(d, "@128"));
+    CHECK(!findSlot(d, "@99999999999"));
+    CHECK(!findSlot(d, "A#99999999999"));
 }
 
 void testMacro() {
@@ -154,6 +157,117 @@ void testWaitForCommit() {
     kb2->setWaitForCommit(true);
     kb2->setDebounce(5);
     CHECK(t2.sent.size() == 1);
+}
+
+// Writes that end without a vendor sleep in the original still wait for the commit here.
+void testWaitAfterEveryWrite() {
+    auto polls = [](const RecordingTransport& t) {
+        return std::count_if(t.sent.begin(), t.sent.end(), [](const Report& r) { return r[0] == 0x8F; });
+    };
+    const std::function<void(Keyboard&)> writes[] = {
+        [](Keyboard& kb) { kb.setOptions({{"winLock", 1}}); },
+        [](Keyboard& kb) { kb.factoryReset(); },
+        [](Keyboard& kb) { kb.syncClock(); },
+        [](Keyboard& kb) { kb.finishUpload(); },
+    };
+    for (const auto& w : writes) {
+        RecordingTransport t;
+        auto kb = makeKeyboard(t, knownModels()[0], [](int) {});
+        kb->setWaitForCommit(true);
+        w(*kb);
+        CHECK(polls(t) == 2);
+        CHECK(!t.sent.empty() && t.sent.back()[0] == 0x8F);
+
+        RecordingTransport off;  // default: the report stream is the original's
+        auto kb2 = makeKeyboard(off, knownModels()[0], [](int) {});
+        w(*kb2);
+        CHECK(polls(off) == 0);
+    }
+}
+
+// Values the firmware has no room for are refused before anything is sent.
+void testRanges() {
+    for (const auto& m : knownModels()) {
+        SimulatedTransport sim(m);
+        auto kb = makeKeyboard(sim, m, [](int) {});
+        auto throws = [](const std::function<void()>& f) {
+            try {
+                f();
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        const size_t before = sim.writes().size();
+        CHECK(throws([&] { kb->setFnKey(0, 0, 128, {0, 0, 4, 0}); }));
+        CHECK(throws([&] { kb->setKey(0, 128, {0, 0, 4, 0}); }));
+        LightSetting l;
+        l.speed = uint8_t(m.maxSpeed + 1);
+        CHECK(throws([&] { kb->setLight(l); }));
+        l = LightSetting{};
+        l.brightness = uint8_t(m.maxBrightness + 1);
+        CHECK(throws([&] { kb->setLight(l); }));
+        CHECK(throws([&] { kb->setSideLight(l); }));
+        l = LightSetting{};
+        l.speed = uint8_t(m.maxSideSpeed + 1);
+        CHECK(throws([&] { kb->setSideLight(l); }));
+        CHECK(throws([&] { kb->screenBegin(0, 1, 0, ScreenImage{}); }));  // all black
+        CHECK(sim.writes().size() == before);
+
+        // A report with a slot past the matrix (e.g. from `k86ctl raw`) must not write outside it.
+        const KeyMatrix km = kb->getKeyMatrix(0);
+        for (uint8_t cmd : {0x13, 0x15, 0x0A, 0x10}) {
+            Report r{};
+            r[0] = cmd, r[2] = 200, r[3] = 200, r[8] = 0xAA, r[9] = 0xAA, r[10] = 0xAA, r[11] = 0xAA;
+            sim.sendFeature(r);
+        }
+        CHECK(kb->getKeyMatrix(0) == km);
+    }
+}
+
+// A macro that contains four zero bytes in a row before its end (a mouse move of 0,0 with a
+// delay of 256 ms) and spans several pages is read back completely.
+void testMacroPages() {
+    std::string text = "move:0,0/256";
+    for (int i = 0; i < 20; ++i) text += " +A/300 -A/300";
+    Macro m = parseMacro(text, 2);
+    CHECK(encodeMacro(m).size() == 256);
+    CHECK(!macroTerminated(std::vector<uint8_t>(64, 0xFF)));
+    CHECK(macroTerminated(std::vector<uint8_t>(64, 0)));
+    for (const auto& model : knownModels()) {
+        SimulatedTransport sim(model);
+        auto kb = makeKeyboard(sim, model, [](int) {});
+        kb->setMacro(7, m);
+        Macro back = kb->getMacro(7);
+        CHECK(back.repeat == 2);
+        CHECK(back.events.size() == m.events.size());
+        CHECK(!back.events.empty() && back.events.back().delayMs == 300);
+        CHECK(kb->getMacro(8).events.empty());
+    }
+    // The last four bytes of a slot stay free for the end marker.
+    auto fits = [](int taps) {
+        std::string t;
+        for (int i = 0; i < taps; ++i) t += " +A/300";  // 4 bytes each
+        try {
+            encodeMacro(parseMacro(t));
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+        return true;
+    };
+    CHECK(fits(62));   // 2 + 248 = 250 bytes
+    CHECK(!fits(63));  // 254 bytes
+}
+
+void testDescriptor() {
+    // Usage Page (Generic Desktop), extended Usage 0xFFFF:0002, Collection, End Collection,
+    // Usage (Keyboard), Collection, End Collection: the extended usage's page is its own.
+    const std::vector<uint8_t> d = {0x05, 0x01, 0x0B, 0x02, 0x00, 0xFF, 0xFF, 0xA1, 0x01, 0xC0,
+                                    0x09, 0x06, 0xA1, 0x01, 0xC0};
+    auto c = parseTopLevelCollections(d);
+    CHECK(c.size() == 2);
+    CHECK(c.size() == 2 && c[0].usagePage == 0xFFFF && c[0].usage == 2);
+    CHECK(c.size() == 2 && c[1].usagePage == 1 && c[1].usage == 6);
 }
 
 // Every key of the drawing maps to its own matrix slot on both firmwares.
@@ -390,6 +504,10 @@ int main(int argc, char** argv) {
     testMacro();
     testMacroClear();
     testWaitForCommit();
+    testWaitAfterEveryWrite();
+    testRanges();
+    testMacroPages();
+    testDescriptor();
     testScreen();
     testLayout();
     testActionNames();

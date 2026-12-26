@@ -57,6 +57,7 @@ void upload(ScreenPage* p) {
                 ScreenImage si = toScreenImage(px, W, contentRect(px, W, H));
                 if (!kb.screenBegin(slot, 1, 0, si)) throw std::runtime_error("the keyboard rejected the image");
                 kb.screenSendFrame(slot, 1, 0, si, [&](double f) { progress(f, "Uploading image"); });
+                kb.finishUpload();
                 return;
             }
             std::vector<std::vector<uint32_t>> px;
@@ -74,6 +75,7 @@ void upload(ScreenPage* p) {
                 kb.screenSendFrame(uint8_t(i), n, uint8_t(delay), frames[i], [&](double f) {
                     progress((double(i) + f) / double(frames.size()), "Uploading GIF");
                 });
+            kb.finishUpload();
         },
         [app] { app->status("Image uploaded."); });
 }
@@ -241,7 +243,21 @@ struct SettingsPage {
     GtkWidget* optionsGrid = nullptr;
     std::map<std::string, GtkWidget*> optionWidgets;
     GtkWidget* versions = nullptr;
+    GtkWidget* state = nullptr;    // "Unsaved changes"
+    GtkWidget* actions = nullptr;  // Save / Revert, shown for the keyboard's own settings
+    const DeviceModel* model = nullptr;  // model the form was last filled for
+    bool dirty = false;            // edited but not saved: a refresh must not overwrite the form
 };
+
+void setDirty(SettingsPage* p, bool dirty) {
+    p->dirty = dirty;
+    gtk_label_set_text(GTK_LABEL(p->state), dirty ? "Unsaved changes" : "");
+}
+
+// A widget of the form was changed by the user (not by fillSettings).
+void edited(SettingsPage* p) {
+    if (!p->app->updating) setDirty(p, true);
+}
 
 int optionValue(GtkWidget* w) {
     if (GTK_IS_SWITCH(w)) return gtk_switch_get_active(GTK_SWITCH(w)) ? 1 : 0;
@@ -252,6 +268,14 @@ int optionValue(GtkWidget* w) {
 void fillSettings(SettingsPage* p) {
     Updating u(p->app);
     const Cache& c = p->app->cache;
+    p->model = c.model;
+    setDirty(p, false);
+    if (c.model) {  // the spin buttons only offer what this keyboard accepts
+        const DeviceModel& m = *c.model;
+        for (int i = 0; i < 4; ++i)
+            gtk_spin_button_set_range(GTK_SPIN_BUTTON(p->sleep[i]), i < 2 ? m.sleepMin : m.deepSleepMin,
+                                      i < 2 ? m.sleepMax : m.deepSleepMax);
+    }
     if (c.debounce) gtk_spin_button_set_value(GTK_SPIN_BUTTON(p->debounce), *c.debounce);
     if (c.sleep) {
         const uint16_t v[4] = {c.sleep->bluetooth, c.sleep->wireless24, c.sleep->deepBluetooth, c.sleep->deepWireless24};
@@ -279,6 +303,8 @@ void fillSettings(SettingsPage* p) {
             w = gtk_spin_button_new_with_range(0, info ? info->max : 255, info ? info->step : 1);
             gtk_spin_button_set_value(GTK_SPIN_BUTTON(w), value);
         }
+        g_signal_connect_swapped(w, GTK_IS_SWITCH(w) ? "notify::active" : "value-changed",
+                                 G_CALLBACK(+[](SettingsPage* page) { edited(page); }), p);
         gtk_widget_set_halign(w, GTK_ALIGN_START);
         gtk_widget_set_sensitive(w, info ? info->editable : false);
         gtk_grid_attach(GTK_GRID(p->optionsGrid), label(info ? info->label : key), 0, row, 1, 1);
@@ -333,6 +359,7 @@ void writeSettings(SettingsPage* p) {
                               app->cache.sleep->deepWireless24 != t.deepWireless24;
     const bool debounceChanged = app->cache.debounce != debounce;
     if (!sleepChanged && !debounceChanged && changes.empty()) {
+        setDirty(p, false);
         app->status("Nothing changed.");
         return;
     }
@@ -343,11 +370,12 @@ void writeSettings(SettingsPage* p) {
             if (sleepChanged) kb.setSleep(t);
             if (!changes.empty()) kb.setOptions(changes);
         },
-        [app, t, debounce, changes] {
+        [p, app, t, debounce, changes] {
             app->cache.sleep = t;
             app->cache.debounce = debounce;
             for (const auto& [k, v] : changes) app->cache.options[k] = v;
             app->status("Settings saved.");
+            setDirty(p, false);
             app->refreshPages();
         });
 }
@@ -398,7 +426,7 @@ GtkWidget* buildAppSection(App* app) {
     app->trayChanged = sync;
     gtk_widget_set_no_show_all(note, TRUE);
     sync();
-    return section("Application", box);
+    return box;
 }
 
 }  // namespace
@@ -406,10 +434,21 @@ GtkWidget* buildAppSection(App* app) {
 Page buildSettingsPage(App* app) {
     auto* p = new SettingsPage();
     p->app = app;
-    GtkWidget* b = vbox(10, 14);
-    g_object_set_data_full(G_OBJECT(b), "page", p, [](gpointer d) { delete static_cast<SettingsPage*>(d); });
+    GtkWidget* page = vbox(10, 14);
+    g_object_set_data_full(G_OBJECT(page), "page", p, [](gpointer d) { delete static_cast<SettingsPage*>(d); });
 
-    gtk_box_pack_start(GTK_BOX(b), buildAppSection(app), FALSE, FALSE, 0);
+    // One category at a time instead of one long page.
+    GtkWidget* stack = gtk_stack_new();
+    GtkWidget* switcher = gtk_stack_switcher_new();
+    gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
+    gtk_widget_set_halign(switcher, GTK_ALIGN_START);
+    gtk_box_pack_start(GTK_BOX(page), switcher, FALSE, FALSE, 0);
+    auto category = [stack](const char* name, const char* title, GtkWidget* content) {
+        GtkWidget* box = vbox(10);
+        gtk_box_pack_start(GTK_BOX(box), content, FALSE, FALSE, 0);
+        gtk_stack_add_titled(GTK_STACK(stack), scrolledV(box), name, title);
+        return box;
+    };
 
     GtkWidget* grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
@@ -424,40 +463,60 @@ Page buildSettingsPage(App* app) {
         gtk_grid_attach(GTK_GRID(grid), label(sleepLabels[i]), 0, i + 1, 1, 1);
         gtk_grid_attach(GTK_GRID(grid), p->sleep[i], 1, i + 1, 1, 1);
     }
-    gtk_box_pack_start(GTK_BOX(b), section("General", grid), FALSE, FALSE, 0);
+    for (GtkWidget* w : {p->debounce, p->sleep[0], p->sleep[1], p->sleep[2], p->sleep[3]})
+        onChanged(w, "value-changed", [p] { edited(p); });
+    category("keyboard", "Keyboard", grid);
 
     p->optionsGrid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(p->optionsGrid), 6);
     gtk_grid_set_column_spacing(GTK_GRID(p->optionsGrid), 16);
-    gtk_box_pack_start(GTK_BOX(b), section("Options", p->optionsGrid), FALSE, FALSE, 0);
+    category("options", "Options", p->optionsGrid);
 
-    GtkWidget* row = hbox(8);
-    GtkWidget* save = button("Save settings", [p] { writeSettings(p); });
-    gtk_style_context_add_class(gtk_widget_get_style_context(save), "suggested-action");
-    gtk_box_pack_start(GTK_BOX(row), save, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(row), button("Revert", [p] { fillSettings(p); }), FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(b), row, FALSE, FALSE, 0);
+    category("application", "Application", buildAppSection(app));
 
     p->versions = label("", true);
     gtk_label_set_selectable(GTK_LABEL(p->versions), TRUE);
-    gtk_box_pack_start(GTK_BOX(b), section("Device", p->versions), FALSE, FALSE, 8);
-
-    GtkWidget* reset = button("Factory reset…", [app] {
+    GtkWidget* device = category("device", "Device", p->versions);
+    GtkWidget* reset = button("Factory reset…", [p, app] {
         if (!app->canWrite() ||
             !app->confirm("Reset the keyboard to factory settings? Key maps, macros and lighting are erased."))
             return;
         app->worker.post("Factory reset", [](Keyboard& kb, const Worker::ProgressFn&) { kb.factoryReset(); },
-                         [app] {
+                         [p, app] {
                              app->status("Factory reset done. Reading the keyboard again…");
+                             setDirty(p, false);
                              if (app->reload) app->reload();
                          });
     });
     gtk_style_context_add_class(gtk_widget_get_style_context(reset), "destructive-action");
     gtk_widget_set_halign(reset, GTK_ALIGN_START);
-    gtk_box_pack_start(GTK_BOX(b), reset, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(device), reset, FALSE, FALSE, 8);
 
-    Page result{"settings", "Settings", scrolledV(b), {}};
-    result.refresh = [p] { fillSettings(p); };
+    gtk_box_pack_start(GTK_BOX(page), stack, TRUE, TRUE, 0);
+
+    // Save / Revert belong to the keyboard's settings (Keyboard and Options); the application
+    // settings are applied at once and the device page has nothing to save.
+    p->actions = hbox(8);
+    GtkWidget* save = button("Save settings", [p] { writeSettings(p); });
+    gtk_style_context_add_class(gtk_widget_get_style_context(save), "suggested-action");
+    gtk_box_pack_start(GTK_BOX(p->actions), save, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(p->actions), button("Revert", [p] { fillSettings(p); }), FALSE, FALSE, 0);
+    p->state = label("");
+    gtk_box_pack_start(GTK_BOX(p->actions), p->state, FALSE, FALSE, 8);
+    gtk_box_pack_start(GTK_BOX(page), p->actions, FALSE, FALSE, 0);
+    g_signal_connect_swapped(stack, "notify::visible-child-name", G_CALLBACK(+[](SettingsPage* sp, GParamSpec*, GtkStack* st) {
+                                 const char* n = gtk_stack_get_visible_child_name(st);
+                                 const std::string name = n ? n : "";
+                                 gtk_widget_set_visible(sp->actions, name == "keyboard" || name == "options");
+                             }),
+                             p);
+
+    Page result{"settings", "Settings", page, {}};
+    // Values typed in but not saved survive a refresh (other pages refresh everything after
+    // their own writes); a different keyboard always gets a fresh form.
+    result.refresh = [p] {
+        if (!p->dirty || p->model != p->app->cache.model) fillSettings(p);
+    };
     return result;
 }
 

@@ -125,8 +125,8 @@ void addCss() {
     static const char* css = R"(
         .k86-heading { font-weight: bold; font-size: 110%; margin-top: 4px; }
         .k86-swatch { padding: 2px; min-width: 0; min-height: 0; }
-        .k86-pill { border-radius: 9px; padding: 1px 8px; background-color: alpha(#ff8a1f, 0.18); color: #ff8a1f; }
-        .k86-pill-warn { border-radius: 9px; padding: 1px 8px; background-color: alpha(#e5484d, 0.18); color: #e5484d; }
+        .k86-pill { border-radius: 9px; padding: 1px 8px; background-color: alpha(@theme_selected_bg_color, 0.3); }
+        .k86-pill-warn { border-radius: 9px; padding: 1px 8px; background-color: alpha(@warning_color, 0.35); }
         .k86-current { font-weight: bold; }
         .k86-action { padding: 4px 10px; }
         .k86-empty { font-size: 120%; }

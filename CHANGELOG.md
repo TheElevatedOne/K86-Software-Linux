@@ -9,6 +9,46 @@ The release workflow publishes the section whose version matches the tag (`0.1.0
 
 ## [Unreleased]
 
+### Added
+
+- Shell completions for `k86ctl` and `k86-gui` (bash, zsh, fish).
+- `k86ctl --version` and `k86-gui --version`.
+- k86-gui: only one instance runs; starting it again shows the window of the running one
+  (simulated `--dry-run` windows are not counted).
+
+### Changed
+
+- `k86ctl keymap ...` without `--layer` uses the profile the keyboard is using instead of
+  profile 0, and says which one.
+- `k86ctl` refuses options it does not know (`--colour` used to be ignored without a word).
+- k86-gui: the keyboard drawing and the labels take their colours from the GTK theme.
+- k86-gui: Settings is split into categories (Keyboard, Options, Application, Device); the sleep
+  fields only accept what the keyboard supports.
+- A macro may use 252 of the slot's 256 bytes, so the end marker always fits.
+- An all-black image is refused with a message instead of being sent as an empty upload.
+
+### Fixed
+
+- YC3121: changing options, a factory reset, setting the clock, an LCD upload and a per-key
+  animation upload now also wait until the keyboard has saved them. A command sent right
+  afterwards (for example from a script) could hit the keyboard while it was still busy.
+- k86-gui: nothing can be written while the keyboard is still being read. Assigning several
+  keys or applying per-key colours in those first seconds wrote the factory defaults over what
+  had not been read yet.
+- k86-gui: changes made right before closing the window are still written.
+- k86-gui: a read error shows one message instead of one per setting, and unsaved values on the
+  Settings page are no longer reset when another page saves something.
+- k86-gui: a keyboard that cannot be opened is tried again less and less often (up to every
+  30 s) instead of every 2 s.
+- A K86 is now found when another keyboard with the same USB ids comes first; `--device`
+  accepts symlinks.
+- Long macros that contain a mouse move of 0,0 were cut off when read back.
+- Fn key writes check the key slot; light speed, brightness and option are checked against the
+  keyboard's limits.
+- `k86ctl keymap set @99999999999 ...` printed "error: stoi".
+- `k86ctl perkey anim --delay` above 255 was silently truncated on the YC3121.
+- k86-gui: stopping a macro recording that captured nothing changed the last delay to 10 ms.
+
 ## [0.2.1] - 2026-10-22
 
 ### Added

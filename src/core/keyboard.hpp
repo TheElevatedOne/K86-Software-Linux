@@ -149,6 +149,9 @@ public:
     bool screenBegin(uint8_t frame, uint8_t frameCount, uint8_t delay, const ScreenImage& first);
     void screenSendFrame(uint8_t frame, uint8_t frameCount, uint8_t delay, const ScreenImage& img,
                          const Progress& progress = {});
+    // Call after the last frame of an LCD or per-key animation upload: waits like every other
+    // write does, so that the next command does not hit the firmware while it still commits.
+    void finishUpload();
     void syncClock();
     void sendSystemInfo(const SystemInfo& info);
     void switchScreenLanguage(bool value = true);

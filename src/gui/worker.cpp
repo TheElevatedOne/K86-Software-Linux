@@ -21,6 +21,12 @@ void runOnMain(std::function<void()> f) {
 
 namespace {
 
+// Jobs that are not worth finishing when the program quits; everything else is a write the user
+// asked for and still goes out.
+bool discardableAtExit(const std::string& what) {
+    return what.rfind("Reading", 0) == 0 || what == "Connecting" || what == "System info";
+}
+
 bool looksLikeDeviceLoss(const std::string& e) {
     return e.find(std::strerror(ENODEV)) != std::string::npos || e.find(std::strerror(EIO)) != std::string::npos ||
            e.find(std::strerror(EPIPE)) != std::string::npos;
@@ -34,7 +40,9 @@ Worker::~Worker() {
     {
         std::lock_guard<std::mutex> g(mu_);
         stop_ = true;
-        queue_.clear();
+        queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
+                                    [](const Task& t) { return discardableAtExit(t.what); }),
+                     queue_.end());
     }
     cv_.notify_all();
     thread_.join();
@@ -46,7 +54,7 @@ void Worker::loop() {
         {
             std::unique_lock<std::mutex> g(mu_);
             cv_.wait(g, [this] { return stop_ || !queue_.empty(); });
-            if (stop_) break;
+            if (queue_.empty()) break;  // stopping and the queued writes are done
             t = std::move(queue_.front());
             queue_.pop_front();
         }
@@ -109,7 +117,9 @@ void Worker::dropQueued(const std::string& what) {
         dropped = int(queue_.end() - it);
         queue_.erase(it, queue_.end());
     }
+    if (!dropped) return;
     pending_ = std::max(0, pending_ - dropped);
+    if (onBusy) onBusy(pending_, std::string());
 }
 
 void Worker::post(const std::string& what, Job job, std::function<void()> ok,
