@@ -8,7 +8,7 @@ arch: ${ARCH}
 platform: linux
 section: utils
 priority: optional
-maintainer: TheElevatedOne <adam.mlady@elevated.ovh>
+maintainer: TheElevatedOne <adam.mlady@elevated.red>
 description: |
   Configuration software for the Attack Shark K86 keyboard.
   Lighting, per-key colours, key remapping, macros and the LCD screen,
